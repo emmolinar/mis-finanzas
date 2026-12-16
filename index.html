@@ -311,12 +311,28 @@ function cuentasP(p){
     if(it.tipo==='g'){total+=it.v;bal[it.por]=(bal[it.por]||0)+it.v;const n=it.entre.length||1;it.entre.forEach(id=>bal[id]=(bal[id]||0)-it.v/n)}
     else{bal[it.por]=(bal[it.por]||0)+it.v;bal[it.para]=(bal[it.para]||0)-it.v}
   }
-  const deu=[],acr=[];
-  for(const id in bal){const b=Math.round(bal[id]);if(b<0)deu.push({id,b:-b});else if(b>0)acr.push({id,b})}
-  const yoPrimero=(a,b)=>(b.id==='yo')-(a.id==='yo')||b.b-a.b;deu.sort(yoPrimero);acr.sort(yoPrimero);
-  const tr=[];let i=0,j=0;
-  while(i<deu.length&&j<acr.length){const x=Math.min(deu[i].b,acr[j].b);if(x>=1)tr.push({de:deu[i].id,a:acr[j].id,v:x});deu[i].b-=x;acr[j].b-=x;if(deu[i].b<1)i++;if(acr[j].b<1)j++}
-  return{bal,tr,total};
+  return{bal,tr:liquidar(bal),total};
+}
+/* Liquidación con el menor número posible de pagos en total, sin favorecer a nadie.
+   Óptimo exacto: partir a las personas en la mayor cantidad de grupos que suman cero;
+   cada grupo de k personas se salda con k-1 pagos. */
+function liquidar(bal){
+  let P=Object.keys(bal).map(id=>({id,b:Math.round(bal[id])}));
+  const drift=P.reduce((s,x)=>s+x.b,0);
+  if(drift&&P.length){P.sort((x,y)=>Math.abs(y.b)-Math.abs(x.b));P[0].b-=drift}
+  P=P.filter(x=>x.b!==0).sort((x,y)=>x.id<y.id?-1:1);
+  const n=P.length,tr=[];if(!n)return tr;
+  const saldar=g=>{const d=g.filter(x=>x.b<0).map(x=>({...x,b:-x.b})).sort((x,y)=>y.b-x.b),c=g.filter(x=>x.b>0).map(x=>({...x})).sort((x,y)=>y.b-x.b);
+    let i=0,j=0;while(i<d.length&&j<c.length){const v=Math.min(d[i].b,c[j].b);tr.push({de:d[i].id,a:c[j].id,v});d[i].b-=v;c[j].b-=v;if(!d[i].b)i++;if(!c[j].b)j++}};
+  if(n>12){saldar(P);return tr}
+  const N=1<<n,S=new Float64Array(N),dp=new Int8Array(N);
+  for(let m=1;m<N;m++){const lb=m&-m,i=31-Math.clz32(lb);S[m]=S[m^lb]+P[i].b}
+  for(let m=1;m<N;m++){let best=0;for(let r=m;r;r&=r-1){const k=dp[m^(r&-r)];if(k>best)best=k}dp[m]=best+(S[m]===0?1:0)}
+  let rem=N-1;
+  while(rem){const lb=rem&-rem;let pick=rem;
+    for(let s=rem;s;s=(s-1)&rem){if(!(s&lb)||S[s]!==0)continue;if(dp[rem^s]===dp[rem]-1&&s!==rem||s===rem&&dp[rem]===1){pick=s;break}}
+    const g=[];for(let i=0;i<n;i++)if(pick>>i&1)g.push(P[i]);saldar(g);rem^=pick}
+  return tr;
 }
 const pget=id=>S.parches.find(p=>p.id===id);
 const nm=(p,id)=>(p.miembros.find(m=>m.id===id)||{nombre:'?'}).nombre;
