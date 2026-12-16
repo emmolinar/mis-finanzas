@@ -219,7 +219,7 @@ async function init(){
 
 /* ---------- cálculos ---------- */
 function saldos(){
-  const b={...S.cfg.ini};let deuda=S.cfg.card.deuda||0;
+  const b={...S.cfg.ini};let deuda=(S.cfg.card.deuda||0)+(S.cfg.card.sigV||0);
   for(const m of S.movs){
     if(m.t==='g'){if(m.met==='tarjeta')deuda+=m.v;else b[m.met]=(b[m.met]||0)-m.v}
     else if(m.t==='i')b[m.cta]=(b[m.cta]||0)+m.v;
@@ -258,15 +258,24 @@ function tarjeta(){
   let pago=null;
   if(c.pago){pago=diaEn(corte.getFullYear(),corte.getMonth(),c.pago);if(pago<=corte)pago=diaEn(corte.getFullYear(),corte.getMonth()+1,c.pago)}
   const cs=ymd(corte);let fact=c.deuda||0,periodo=0,pagos=0;const compras=[];
+  if(c.sigV){if(c.sigF&&c.sigF<=cs)fact+=c.sigV;else periodo+=c.sigV}
   for(const m of todos()){
     if((m.t==='g'||m.t==='pg')&&m.met==='tarjeta'&&m.v>0){if(m.f<=cs)fact+=m.v;else{periodo+=m.v;compras.push(m)}}
     if(m.t==='x'&&m.a==='tarjeta')pagos+=m.v;
   }
-  const deuda=fact+periodo-pagos;
-  return{corte,prox,pago,pendiente:Math.max(0,fact-pagos),periodo,deuda,dias:pago?Math.round((pago-hoy)/864e5):null,cupo:c.cupo||0,disp:(c.cupo||0)-deuda,compras};
+  const deuda=fact+periodo-pagos,exceso=Math.max(0,pagos-fact);
+  // lo que quedó sin pagar de extractos anteriores y ya venció
+  const prevC=diaEn(corte.getFullYear(),corte.getMonth()-1,c.corte),pcs=ymd(prevC);
+  let prevPago=prevC;if(c.pago){prevPago=diaEn(prevC.getFullYear(),prevC.getMonth(),c.pago);if(prevPago<=prevC)prevPago=diaEn(prevC.getFullYear(),prevC.getMonth()+1,c.pago)}
+  let factPrev=(c.deudaF&&c.deudaF<=pcs?(c.deuda||0):0)+(c.sigV&&c.sigF&&c.sigF<=pcs?c.sigV:0);
+  for(const m of todos())if((m.t==='g'||m.t==='pg')&&m.met==='tarjeta'&&m.v>0&&m.f<=pcs)factPrev+=m.v;
+  const vencido=prevPago<hoy?Math.min(Math.max(0,fact-pagos),Math.max(0,factPrev-pagos)):0;
+  let pagoSig=null;if(c.pago){pagoSig=diaEn(prox.getFullYear(),prox.getMonth(),c.pago);if(pagoSig<=prox)pagoSig=diaEn(prox.getFullYear(),prox.getMonth()+1,c.pago)}
+  return{corte,prox,pago,pagoSig,cs,crudo:fact-pagos,pendiente:Math.max(0,fact-pagos),vencido,periodoBruto:periodo,periodo:Math.max(0,periodo-exceso),exceso,deuda,dias:pago?Math.round((pago-hoy)/864e5):null,cupo:c.cupo||0,disp:(c.cupo||0)-deuda,compras};
 }
 function lineaPago(tj){
   if(tj.pendiente<=0)return 'Estás al día con el último corte';
+  if(tj.vencido>0)return `${money(tj.vencido)} ya están vencidos (corte anterior). ${lineaPago({...tj,vencido:0})}`;
   if(!tj.pago)return 'Por pagar del último corte';
   if(tj.dias<0)return 'Venció hace '+(-tj.dias)+(tj.dias===-1?' día':' días');
   if(tj.dias===0)return 'Vence hoy';
@@ -363,7 +372,7 @@ function cardTile(tj,deuda){
   const n=esc(S.cfg.card.nombre||'Tarjeta');
   if(!tj)return `<button class="tc" data-act="ajustes"><span class="tch"><small>${n}</small></span><b style="font-size:24px">Configura tu fecha de corte</b><small>Así sabrás cuándo y cuánto pagar.</small></button>`;
   const pct=tj.cupo?Math.min(100,Math.max(0,tj.deuda/tj.cupo*100)):0;
-  return `<button class="tc${tj.pendiente>0&&tj.dias!==null&&tj.dias<=5?' warn':''}" data-act="card"><span class="tch"><span>${n}</span><span>Corte ${fC(tj.prox)}</span></span><b class="num">${money(tj.pendiente)}</b><span>${lineaPago(tj)}</span><small>Después del corte llevas ${money(tj.periodo)} · deuda total ${money(Math.max(0,deuda))}</small>${tj.cupo?`<span class="cupo"><span style="width:${pct}%"></span></span>`:''}</button>`;
+  return `<button class="tc${tj.pendiente>0&&(tj.vencido>0||tj.dias!==null&&tj.dias<=5)?' warn':''}" data-act="card"><span class="tch"><span>${n}</span><span>Corte ${fC(tj.prox)}</span></span><small>Pagar de este corte</small><b class="num">${money(tj.pendiente)}</b><span>${lineaPago(tj)}</span><small>Próximo corte (${fC(tj.prox)}): ${money(tj.periodo)}${tj.pagoSig?' · se paga hasta el '+fC(tj.pagoSig):''}</small><small>Deuda total ${money(Math.max(0,deuda))}</small>${tj.cupo?`<span class="cupo"><span style="width:${pct}%"></span></span>`:''}</button>`;
 }
 function bars(entries,total,colorOf,nameOf){
   return entries.map(([k,v])=>`<div class="bar"><span><i class="dot" style="background:${colorOf(k)}"></i> ${esc(nameOf(k))}</span><span class="num"><b>${money(v)}</b> · ${Math.round(v/total*100)}%</span><span class="t"><span style="width:${(v/entries[0][1]*100).toFixed(1)}%;background:${colorOf(k)}"></span></span></div>`).join('');
@@ -565,17 +574,22 @@ function abrirTarjeta(){
   const tj=tarjeta();if(!tj)return abrirAjustes();
   const c=S.cfg.card;
   sheet(head(esc(c.nombre||'Tarjeta'))+
-    `<p class="hint" style="margin:0">Por pagar del último corte</p><p class="big num">${money(tj.pendiente)}</p><p style="margin:4px 0 0;font-weight:700">${lineaPago(tj)}</p>
-    <dl class="dl"><dt>Último corte</dt><dd>${fL(tj.corte)}</dd><dt>Fecha límite de pago</dt><dd>${tj.pago?fL(tj.pago):'Sin configurar'}</dd>
-    <dt>Compras después del corte</dt><dd class="num">${money(tj.periodo)}</dd><dt>Próximo corte</dt><dd>${fL(tj.prox)}</dd>
-    <dt>Deuda total hoy</dt><dd class="num">${money(Math.max(0,tj.deuda))}</dd>${tj.cupo?`<dt>Cupo disponible</dt><dd class="num">${money(tj.disp)}</dd>`:''}</dl>
-    <p class="hint">Las compras después del corte no se pagan ahora: llegan en el extracto del ${fL(tj.prox)}.</p>
+    `<h3 class="sec" style="margin-top:4px">Este corte · ${fL(tj.corte)}</h3>
+    <p class="big num">${money(tj.pendiente)}</p><p style="margin:4px 0 0;font-weight:700">${lineaPago(tj)}</p>
+    <dl class="dl"><dt>Fecha límite de pago</dt><dd>${tj.pago?fL(tj.pago):'Sin configurar'}</dd></dl>
+    <h3 class="sec">Próximo corte · ${fL(tj.prox)}</h3>
+    <p class="big num" style="font-size:30px">${money(tj.periodo)}</p>
+    <dl class="dl"><dt>Se paga hasta</dt><dd>${tj.pagoSig?fL(tj.pagoSig):'Sin configurar'}</dd>
+    <dt>Compras desde el último corte</dt><dd class="num">${money(tj.periodoBruto)}</dd>${tj.exceso?`<dt>Pagaste de más el corte anterior</dt><dd class="num in">−${money(Math.min(tj.exceso,tj.periodoBruto))}</dd>`:''}</dl>
+    <p class="hint">Lo de este corte no se cobra ahora: entra al extracto del ${fL(tj.prox)} y sigue sumando hasta ese día.</p>
+    <h3 class="sec">Total</h3>
+    <dl class="dl"><dt>Deuda total hoy</dt><dd class="num">${money(Math.max(0,tj.deuda))}</dd>${tj.cupo?`<dt>Cupo disponible</dt><dd class="num">${money(tj.disp)}</dd>`:''}</dl>
     <div class="acts"><button class="btn" data-act="pagar">Registrar pago de la tarjeta</button><button class="btn sec2" data-act="ajustes">Cambiar fechas o cupo</button></div>
-    ${tj.compras.length?`<h3 class="sec">Compras de este periodo</h3>${tj.compras.sort(ordenar).map(fila).join('')}`:''}`);
+    ${tj.compras.length?`<h3 class="sec">Compras para el próximo corte</h3>${tj.compras.sort(ordenar).map(fila).join('')}`:''}`);
 }
 
 function abrirAjustes(){
-  const{b,deuda}=saldos(),c=S.cfg.card;
+  const{b,deuda}=saldos(),c=S.cfg.card,tjA=tarjeta();
   sheet(head('Ajustes')+
     `<h3 class="sec" style="margin-top:6px">¿Cuánto tienes hoy?</h3><p class="hint">Escribe el saldo real de cada cuenta. La app ajusta el punto de partida sin borrar tus movimientos.</p>
     ${CUENTAS.map(a=>`<label class="fld" for="s-${a.id}">${a.n}</label><div class="amtw"><span>$</span><input id="s-${a.id}" class="amt num" style="font-size:28px" inputmode="numeric" value="${nf.format(Math.round(b[a.id]||0))}"></div>`).join('')}
@@ -584,8 +598,9 @@ function abrirAjustes(){
     <div class="two"><div><label class="fld" for="c-c">Día de corte</label><input id="c-c" class="in-t" type="number" inputmode="numeric" min="1" max="31" placeholder="Ej: 15" value="${c.corte||''}"></div>
     <div><label class="fld" for="c-p">Día límite de pago</label><input id="c-p" class="in-t" type="number" inputmode="numeric" min="1" max="31" placeholder="Ej: 5" value="${c.pago||''}"></div></div>
     <label class="fld" for="c-cu">Cupo total (opcional)</label><input id="c-cu" class="in-t num" inputmode="numeric" value="${c.cupo?nf.format(c.cupo):''}" placeholder="0">
-    <label class="fld" for="c-d">Deuda total hoy</label><input id="c-d" class="in-t num" inputmode="numeric" value="${nf.format(Math.max(0,Math.round(deuda)))}">
-    <p class="hint">Si cambias la deuda, la diferencia se cuenta como ya facturada (por pagar en la próxima fecha límite).</p>
+    <label class="fld" for="c-d">Por pagar del último corte (lo que dice tu extracto)</label><input id="c-d" class="in-t num" inputmode="numeric" value="${nf.format(Math.round(tjA?tjA.pendiente:Math.max(0,deuda)))}">
+    <label class="fld" for="c-d2">Compras después del último corte</label><input id="c-d2" class="in-t num" inputmode="numeric" value="${nf.format(Math.round(tjA?tjA.periodo:0))}">
+    <p class="hint">Lo encuentras en la app de tu banco: el saldo del extracto y los movimientos sin facturar. Si no pones día de corte, todo se suma como deuda por pagar.</p>
     <h3 class="sec">Categorías</h3>
     <label class="fld" for="k-g">De gastos (separadas por coma)</label><textarea id="k-g" class="in-t">${esc(S.cfg.catG.join(', '))}</textarea>
     <label class="fld" for="k-i">De ingresos</label><textarea id="k-i" class="in-t">${esc(S.cfg.catI.join(', '))}</textarea>
@@ -596,7 +611,7 @@ function abrirAjustes(){
     <label class="fld" for="bk-file">Restaurar desde un archivo</label><input id="bk-file" class="in-t" type="file" accept=".json,application/json,text/plain">
     <label class="fld" for="bk-txt">…o pegando el texto de la copia</label><textarea id="bk-txt" class="in-t" placeholder="Pega aquí la copia"></textarea>
     <div class="acts"><button class="btn sec2 dng" id="bk-rest">Restaurar (reemplaza lo que hay ahora)</button></div>`);
-  ['s-efectivo','s-nequi','s-pibank','c-cu','c-d'].forEach(i=>moneyInput($('#'+i)));
+  ['s-efectivo','s-nequi','s-pibank','c-cu','c-d','c-d2'].forEach(i=>moneyInput($('#'+i)));
   backupUI();
   $('#sh-b').onclick=e=>{
     if(!e.target.closest('#ok'))return;
@@ -605,7 +620,15 @@ function abrirAjustes(){
     CUENTAS.forEach(a=>{n.ini[a.id]=(n.ini[a.id]||0)+(pm($('#s-'+a.id).value)-(now.b[a.id]||0))});
     const dia=v=>{const x=Math.round(+v);return x>=1&&x<=31?x:0};
     n.card.nombre=$('#c-n').value.trim()||'Tarjeta de crédito';n.card.corte=dia($('#c-c').value);n.card.pago=dia($('#c-p').value);
-    n.card.cupo=Math.max(0,pm($('#c-cu').value));n.card.deuda=(n.card.deuda||0)+(pm($('#c-d').value)-now.deuda);
+    n.card.cupo=Math.max(0,pm($('#c-cu').value));
+    const P1=Math.max(0,pm($('#c-d').value)),P2=Math.max(0,pm($('#c-d2').value)),prev=S.cfg;
+    S.cfg=n;let t=tarjeta();
+    if(t&&n.card.sigV&&n.card.sigF&&n.card.sigF<=t.cs){n.card.deuda=(n.card.deuda||0)+n.card.sigV;n.card.deudaF=n.card.deudaF&&n.card.deudaF<n.card.sigF?n.card.deudaF:n.card.sigF;n.card.sigV=0;t=tarjeta()}
+    if(t){const a=Math.round(t.pendiente),b2=Math.round(t.periodo);
+      if(P1!==a){n.card.deuda=(n.card.deuda||0)+(P1-t.crudo);n.card.deudaF=t.cs}
+      if(P2!==b2){const t2=tarjeta();n.card.sigV=(n.card.sigV||0)+(P2-t2.periodo);n.card.sigF=today()}}
+    else n.card.deuda=(n.card.deuda||0)+(P1+P2-now.deuda);
+    S.cfg=prev;
     const lista=(s,d)=>{const a=[...new Set(s.split(/[,\n]/).map(x=>x.trim()).filter(Boolean))].slice(0,30);return a.length?a:d};
     n.catG=lista($('#k-g').value,DEF.catG);n.catI=lista($('#k-i').value,DEF.catI);
     if(JSON.stringify(n)!==JSON.stringify(S.cfg)||!S.cfgExists)store.cfg(n);
@@ -810,7 +833,7 @@ document.addEventListener('click',e=>{
     case'edit':{const m=S.movs.find(x=>x.id===r[0]);if(m)abrirMov(m);break}
     case'card':abrirTarjeta();break;
     case'ajustes':abrirAjustes();break;
-    case'pagar':{const tj=tarjeta();abrirMov(null,{t:'x',de:'pibank',a:'tarjeta',v:tj?(tj.pendiente||Math.max(0,tj.deuda)):0});break}
+    case'pagar':{const tj=tarjeta();abrirMov(null,{t:'x',de:'pibank',a:'tarjeta',v:tj?(tj.pendiente||tj.periodo):Math.max(0,saldos().deuda)});break}
     case'mes':shiftMes(+r[0]);FILL[S.tab]();break;
     case'filtro':S.filtro=r[0];FILL.movimientos();break;
     case'cta':S.cta=r[0];S.filtro='todos';irTab('movimientos');break;
